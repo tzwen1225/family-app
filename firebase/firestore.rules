@@ -330,7 +330,8 @@ service cloud.firestore {
         && request.resource.data.start is string && request.resource.data.start.size() == 5
         && request.resource.data.end is string && request.resource.data.end.size() == 5)
         || (id == 'kid_links'
-        && request.resource.data.keys().hasOnly(['mode', 'allow'])
+        && request.resource.data.keys().hasOnly(['mode', 'allow', 'open_until'])
+        && (!('open_until' in request.resource.data) || request.resource.data.open_until is map)
         && request.resource.data.mode in ['allow', 'ask', 'list', 'block']
         && request.resource.data.allow is list && request.resource.data.allow.size() <= 30));
       allow delete: if false;

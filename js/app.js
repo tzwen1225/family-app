@@ -11,7 +11,7 @@
   };
   // 版本：每次更新程式時，這裡和 version.txt 要改成同一個值。
   // App 回到前景時會比對 version.txt，不一樣就自動重新載入，不必手動關掉重開。
-  const VERSION = '2026-11-28 22:59';
+  const VERSION = '2026-11-29 10:06';
   // 面板顏色：[代號, 名稱, 主色, 副色]。顏色定義在 css/app.css 的「面板顏色」區塊。
   const THEMES = [
     ['', '日曆紅', '#D4282C', '#1F6B52'],
@@ -600,7 +600,7 @@
       Api.watchList('albums', (list) => { state.albums = list; if (state.tab === 'notes' && state.notesView === 'album' && !$sheet.innerHTML) render(); }),
       Api.watchList('chat_pins', (list) => { state.pins = list; drawPins(); if (state.tab === 'chat') refreshChat(false); }),
       Api.watchWhere('notifications', 'uid', state.userId, (list) => { state.notices = list; drawBell(); }),
-      Api.watchList('settings', (list) => { state.quiet = findById(list, 'chat_quiet') || null; state.kidLinks = findById(list, 'kid_links') || null; if (state.tab === 'me' && !$sheet.innerHTML) render(); }),
+      Api.watchList('settings', (list) => { state.quiet = findById(list, 'chat_quiet') || null; const before = kidNoWeb(); state.kidLinks = findById(list, 'kid_links') || null; scheduleKidWeb(); if ((state.tab === 'me' || before !== kidNoWeb()) && !$sheet.innerHTML) render(); }),
       Api.watchList('shopping', (list) => { state.shopping = list; refreshShop(); }),
       // 資料卡：家長看全部；小朋友只讀得到自己新增的（安全規則也是這樣擋）
       (amChild() ? (cb) => Api.watchWhere('cards', 'created_by', state.userId, cb) : (cb) => Api.watchList('cards', cb))(
@@ -2422,13 +2422,50 @@
   ];
   const kidLinkSet = () => ({ mode: 'block', allow: ['youtube.com', 'youtu.be'], ...(state.kidLinks || {}) });
   // 小朋友這支手機：連結一律不能點（行程只留地圖）
-  const kidNoWeb = () => amChild() && kidLinkSet().mode === 'block';
+  // 暫時開放上網：爸媽替某個小朋友開放一段時間（open_until = { UID: 到幾點，毫秒 }），時間到自動關回去
+  const kidOpenUntil = (uid) => Number(((kidLinkSet().open_until) || {})[uid]) || 0;
+  const kidWebOpen = () => amChild() && kidOpenUntil(state.userId) > Date.now();
+  const kidNoWeb = () => amChild() && kidLinkSet().mode === 'block' && !kidWebOpen();
+  let kidWebTimer = 0;
+  // 開放時間到了：重畫一次，連結就會變回不能點
+  function scheduleKidWeb() {
+    clearTimeout(kidWebTimer);
+    if (!amChild()) return;
+    const left = kidOpenUntil(state.userId) - Date.now();
+    if (left > 0) kidWebTimer = setTimeout(() => { render(); toast('上網時間到了'); }, Math.min(left + 500, 2147483000));
+  }
+  async function setKidWeb(uid, minutes) {
+    const r = kidLinkSet();
+    const open = { ...(r.open_until || {}) };
+    if (minutes > 0) open[uid] = Date.now() + minutes * 60000; else delete open[uid];
+    try {
+      await Api.setDoc('settings', 'kid_links', { mode: r.mode, allow: r.allow || [], open_until: open });
+      state.kidLinks = { id: 'kid_links', mode: r.mode, allow: r.allow || [], open_until: open };
+      toast(minutes > 0 ? '已開放' + nameOf(uid) + '上網到 ' + clock(open[uid]) : '已關閉' + nameOf(uid) + '的上網');
+      render();
+    } catch (e) { console.error(e); toast(e.friendly || '沒有存成功，請確認網路後再試'); }
+  }
+  function kidWebHtml() {
+    if (amChild()) {
+      const until = kidOpenUntil(state.userId);
+      return until > Date.now() ? `<p class="kid-web-on">爸媽開放你上網到 <b>${clock(until)}</b>，這段時間可以點連結。</p>` : '';
+    }
+    return `<div class="kid-web">
+        <h3>暫時開放上網<small>時間到自動關回去</small></h3>
+        ${kids().map((k) => {
+          const until = kidOpenUntil(k.id), on = until > Date.now();
+          return `<div class="kw-row">${avatarHtml(k, 'xs')}<span class="kw-name"><b>${esc(k.display_name)}</b><small>${on ? '開放到 ' + clock(until) : '沒有開放'}</small></span>
+            <span class="kw-btns">${on ? `<button class="btn ghost small" data-act="kid-web" data-id="${esc(k.id)}" data-min="0">關閉</button>` : ''}
+            ${[[30, '30 分'], [60, '1 小時'], [120, '2 小時']].map(([m, l]) => `<button class="btn ghost small" data-act="kid-web" data-id="${esc(k.id)}" data-min="${m}">${on ? '+' : ''}${l}</button>`).join('')}</span></div>`;
+        }).join('')}
+      </div>`;
+  }
   const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, '').toLowerCase(); } catch (e) { return ''; } };
   const hostAllowed = (host, list) => (list || []).some((d) => host === d || host.endsWith('.' + d));
   // 小朋友點了連結：照規則決定。回傳 true＝已經處理（不要讓瀏覽器直接打開）
   function kidLinkGate(href) {
     const rule = kidLinkSet(), host = hostOf(href);
-    if (rule.mode === 'allow') return false;
+    if (rule.mode === 'allow' || kidWebOpen()) return false;
     if (rule.mode === 'list' && hostAllowed(host, rule.allow)) return false;
     if (rule.mode === 'block') { toast('爸媽設定小朋友不能打開連結'); return true; }
     if (rule.mode === 'list') { toast('「' + host + '」不在爸媽允許的網站裡'); return true; }
@@ -6503,6 +6540,7 @@
         <h2>小朋友點連結<small>${amChild() ? '由家長管理' : '聊天室裡的連結'}</small></h2>
         <p class="hint">目前：${esc((LINK_MODES.find((x) => x[0] === kidLinkSet().mode) || LINK_MODES[1])[1])}${kidLinkSet().mode === 'list' ? '（' + esc(kidLinkSet().allow.join('、') || '沒有網站') + '）' : ''}</p>
         ${amChild() ? '' : '<button class="btn ghost small" data-act="links-edit">設定規則</button>'}
+        ${kidWebHtml()}
       </section>
       <section class="card-list">
         <h2>行事曆類型<small>${amChild() ? '由家長管理' : '家長可以新增或刪除'}</small></h2>
@@ -7616,7 +7654,7 @@
       after() { state.pollHistory = false; refreshPolls(); const sc = scroller(); if (sc) sc.scrollTop = 0; }
     },
     'links-form': {
-      read: (f) => ({ mode: (f.querySelector('input[name="mode"]:checked') || {}).value || 'block', allow: f.allow.value.split(/[\s,，、]+/).map((x) => hostOf(/^https?:/.test(x) ? x : 'https://' + x)).filter(Boolean).slice(0, 30) }),
+      read: (f) => ({ open_until: kidLinkSet().open_until || {}, mode: (f.querySelector('input[name="mode"]:checked') || {}).value || 'block', allow: f.allow.value.split(/[\s,，、]+/).map((x) => hostOf(/^https?:/.test(x) ? x : 'https://' + x)).filter(Boolean).slice(0, 30) }),
       check: (d) => (d.mode === 'list' && !d.allow.length ? '請至少填一個允許的網站' : null),
       save: (d) => Api.setDoc('settings', 'kid_links', d),
       done: '已儲存',
@@ -8056,6 +8094,11 @@
     else if (act === 'voice-cancel') stopVoice(false);
     else if (act === 'play-voice') playVoice(el.dataset.id);
     else if (act === 'links-edit') openLinkRuleSheet();
+    else if (act === 'kid-web') {
+      const uid = el.dataset.id, add = Number(el.dataset.min), until = kidOpenUntil(uid);
+      // 已經開放中再按「+30 分」：從原本的結束時間往後加
+      setKidWeb(uid, add > 0 && until > Date.now() ? Math.round((until - Date.now()) / 60000) + add : add);
+    }
     else if (act === 'quiet-edit') openQuietSheet();
     else if (act === 'outbox-retry') { const x = outbox.find((o) => o.id === el.dataset.id); if (x) { trySend(x); refreshChat(false); } }
     else if (act === 'outbox-drop') dropOutbox(el.dataset.id);
