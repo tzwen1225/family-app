@@ -11,7 +11,7 @@
   };
   // 版本：每次更新程式時，這裡和 version.txt 要改成同一個值。
   // App 回到前景時會比對 version.txt，不一樣就自動重新載入，不必手動關掉重開。
-  const VERSION = '2026-11-29 10:06';
+  const VERSION = '2026-11-29 10:19';
   // 面板顏色：[代號, 名稱, 主色, 副色]。顏色定義在 css/app.css 的「面板顏色」區塊。
   const THEMES = [
     ['', '日曆紅', '#D4282C', '#1F6B52'],
@@ -166,7 +166,10 @@
     const [k, color] = map[id];
     return isVec() ? vecSvg(V_GLYPH[k], 'i3') : icon3d(k, color);
   }
-  const HUB_3D = { butler: ['butler', 'matcha'], study: ['study', 'lavender'], video: ['video', 'azuki'], ledger: ['ledger', 'sakura'], scores: ['scores', 'yuzu'], notes: ['travel', 'sky'], album: ['album', 'hojicha'], transit: ['transit', 'mint'], checkins: ['checkins', 'coral'], shop: ['todo', 'koicha'], cards: ['cards', 'stone'] };
+  // 上網的 3D 圖示（地球）
+  V_GLYPH.web = [['<circle cx="28" cy="27" r="19" fill="FILL"/>', 'blue', 1, ''], ['<path d="M9 27h38M28 8c6 5 9 11.5 9 19s-3 14-9 19c-6-5-9-11.5-9-19s3-14 9-19z" fill="none" stroke="#fff" stroke-width="2.6" opacity=".85"/>', 'cream', 0, 'none'], ['<ellipse cx="20" cy="16" rx="5" ry="2.2" transform="rotate(-30 20 16)" fill="FILL" opacity=".5"/>', 'cream', 0, '#FFFFFF']];
+  I3_GLYPH.web = ['<circle cx="28" cy="26" r="15" fill="#FFFFFF"/><path d="M13 26h30M28 11c4.6 4 7 9 7 15s-2.4 11-7 15c-4.6-4-7-9-7-15s2.4-11 7-15z" fill="none" stroke="#7FB2E8" stroke-width="2"/>', ''];
+  const HUB_3D = { web: ['web', 'sky'], butler: ['butler', 'matcha'], study: ['study', 'lavender'], video: ['video', 'azuki'], ledger: ['ledger', 'sakura'], scores: ['scores', 'yuzu'], notes: ['travel', 'sky'], album: ['album', 'hojicha'], transit: ['transit', 'mint'], checkins: ['checkins', 'coral'], shop: ['todo', 'koicha'], cards: ['cards', 'stone'] };
   const TAB_3D = { cal: ['home', 'matcha'], chat: ['chat', 'sky'], notes: ['life', 'koicha'], posts: ['scores', 'yuzu'], me: ['gear', 'lavender'] };
   // 讓手機最上方狀態列的底色跟著面板走
   function syncThemeColor() {
@@ -6250,7 +6253,21 @@
     ['shop', '待辦', '#8E5CF7', '<path d="M4 7l1.600 1.600L8.500 5.500M4 13.500l1.600 1.600 2.900-3.100"/><path d="M11.500 7.200h8.500M11.500 13.700h8.500M11.500 19h8.500"/>'],
     ['cards', '資料卡', '#6B7A90', '<rect x="3.500" y="5.500" width="17" height="13" rx="2.500"/><circle cx="9" cy="11" r="2"/><path d="M6.500 16c.500-1.500 4.500-1.500 5 0M14.500 10h3.500M14.500 13.500h3.500"/>']
   ];
+  // 上網：爸媽開放期間才出現在小朋友的鍾家生活，時間到自動不見
+  const WEB_ICON = '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.4 3.6 5.2 3.6 8.5s-1.1 6.1-3.6 8.5c-2.5-2.4-3.6-5.2-3.6-8.5s1.1-6.1 3.6-8.5z"/>';
+  const hubList = () => (kidWebOpen() ? [['web', '上網', '#1E88E5', WEB_ICON], ...HUB] : HUB);
+  function openKidBrowser() {
+    if (!kidWebOpen()) { toast('現在沒有開放上網'); render(); return; }
+    showSheet('kid-browser-form', {
+      title: '上網', submit: '用 Safari 打開', focus: true,
+      body: `
+        <p class="hint">爸媽開放到 <b>${clock(kidOpenUntil(state.userId))}</b>。輸入想查的東西或網址。</p>
+        <label>搜尋或網址<input name="q" type="search" enterkeyhint="go" autocomplete="off" placeholder="例如：恐龍、www.youtube.com"></label>
+        <div class="kb-quick">${[['Google', 'https://www.google.com'], ['YouTube', 'https://www.youtube.com'], ['維基百科', 'https://zh.wikipedia.org']].map(([n, u]) => `<a class="btn ghost small" href="${u}" target="_blank" rel="noopener">${n}</a>`).join('')}</div>`
+    });
+  }
   function hubNote(id) {
+    if (id === 'web') return '開放到 ' + clock(kidOpenUntil(state.userId));
     if (id === 'ledger') {
       const n = state.requests.filter((r) => r.status !== 'given').length;
       return n ? `<em>${n} 筆費用${amChild() ? '等爸媽給' : '還沒給'}</em>` : amChild() ? '記支出、跟爸媽申請費用' : '小朋友的記帳本';
@@ -6276,8 +6293,8 @@
     return `
       <header class="plain-head"><h1>鍾家生活</h1></header>
       <nav class="hub-3d" aria-label="鍾家生活的功能">
-        ${HUB.map(([id, label, color, icon]) => `
-          <button class="hub-tile" data-act="notes-view" data-view="${id}">${is3d() ? bigIcon(HUB_3D, id) : `<span class="hub-icon" style="background:${color}" aria-hidden="true"><svg viewBox="0 0 24 24">${icon}</svg></span>`}<b>${label}</b><small>${hubNote(id)}</small></button>`).join('')}
+        ${hubList().map(([id, label, color, icon]) => `
+          <button class="hub-tile" ${id === 'web' ? 'data-act="kid-browser"' : `data-act="notes-view" data-view="${id}"`}>${is3d() ? bigIcon(HUB_3D, id) : `<span class="hub-icon" style="background:${color}" aria-hidden="true"><svg viewBox="0 0 24 24">${icon}</svg></span>`}<b>${label}</b><small>${hubNote(id)}</small></button>`).join('')}
       </nav>`;
   }
   function viewNotes() {
@@ -8094,6 +8111,7 @@
     else if (act === 'voice-cancel') stopVoice(false);
     else if (act === 'play-voice') playVoice(el.dataset.id);
     else if (act === 'links-edit') openLinkRuleSheet();
+    else if (act === 'kid-browser') openKidBrowser();
     else if (act === 'kid-web') {
       const uid = el.dataset.id, add = Number(el.dataset.min), until = kidOpenUntil(uid);
       // 已經開放中再按「+30 分」：從原本的結束時間往後加
@@ -8406,6 +8424,15 @@
     const form = ev.target;
     const id = form.getAttribute('id');
     if (id === 'login-form') onLogin(form);
+    else if (id === 'kid-browser-form') {
+      // 要在按下去的當下打開，iPhone 才不會擋
+      const q = (form.elements.q.value || '').trim();
+      if (!q) { toast('先輸入想查的東西'); return; }
+      if (!kidWebOpen()) { closeSheet(); toast('上網時間到了'); render(); return; }
+      const url = /^(https?:\/\/|www\.)\S+$/i.test(q) || /^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(q) ? (/^https?:/i.test(q) ? q : 'https://' + q) : 'https://www.google.com/search?q=' + encodeURIComponent(q);
+      window.open(url, '_blank', 'noopener');
+      closeSheet();
+    }
     else if (id === 'chat-form') onSend(form);
     else if (id === 'dm-form') onDmSend(form);
     else if (id === 'kid-link-form') { const url = form.elements.url.value; closeSheet(); if (/^https?:\/\//.test(url)) openKidLink(url); }

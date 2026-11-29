@@ -2841,3 +2841,5 @@ html[data-drink] .tab[data-count]::after { top: 1px; left: calc(50% + 6px); }
 .kw-btns .btn { flex: 1 1 0; width: auto; margin: 0; min-height: 38px; padding: 6px 4px; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; }
 .kw-row .avatar.xs { width: 32px; height: 32px; font-size: 14px; }
 .kid-web-on { margin: 8px 0 0; padding: 10px 12px; border-radius: 12px; background: var(--soft, #EEF4DF); font-size: 14px; }
+.kb-quick { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 8px; }
+.kb-quick .btn { margin: 0; text-decoration: none; }
