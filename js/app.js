@@ -11,7 +11,7 @@
   };
   // 版本：每次更新程式時，這裡和 version.txt 要改成同一個值。
   // App 回到前景時會比對 version.txt，不一樣就自動重新載入，不必手動關掉重開。
-  const VERSION = '2026-11-29 13:44';
+  const VERSION = '2026-11-29 13:49';
   // 面板顏色：[代號, 名稱, 主色, 副色]。顏色定義在 css/app.css 的「面板顏色」區塊。
   const THEMES = [
     ['', '日曆紅', '#D4282C', '#1F6B52'],
@@ -8701,8 +8701,20 @@
   const liveCall = (d) => d.status !== 'ended' && Date.now() - (d.created_at || 0) < 3 * 3600000;
 
   const hasTurn = () => (call.servers || []).some((x) => [].concat(x.urls || []).some((u) => /^turns?:/.test(u)));
+  // 中繼伺服器的帳密先拿好放著（雲端函式第一次叫醒要好幾秒），有效一天，這裡放 6 小時
+  let iceCache = null;
+  function prefetchIce() {
+    if (iceCache && Date.now() < iceCache.until) return iceCache.p;
+    const p = Api.callIce().then((r) => {
+      if (r && Array.isArray(r.iceServers) && r.iceServers.length) return r.iceServers;
+      throw new Error('no-ice');
+    });
+    iceCache = { p, until: Date.now() + 6 * 3600000 };
+    p.catch(() => { iceCache = null; });
+    return p;
+  }
   async function iceServers() {
-    try { const r = await Api.callIce(); if (r && Array.isArray(r.iceServers) && r.iceServers.length) return r.iceServers; }
+    try { return await prefetchIce(); }
     catch (e) { console.warn('拿不到中繼伺服器', e); }
     return [{ urls: 'stun:stun.cloudflare.com:3478' }, { urls: 'stun:stun.l.google.com:19302' }];
   }
@@ -8739,13 +8751,18 @@
   function peerFor(uid) {
     let p = call.peers.get(uid);
     if (p) return p;
-    const pc = new RTCPeerConnection({ iceServers: call.servers });
+    const pc = new RTCPeerConnection({ iceServers: call.servers, iceCandidatePoolSize: 2 });
     p = { pc, stream: null, pending: [], state: 'connecting' };
     call.peers.set(uid, p);
     call.local.getTracks().forEach((t) => pc.addTrack(t, call.local));
     // 聲音和影像可能分兩次進來（語音通話預留的影像通道沒有附 stream）：每次都把全部的軌道放進一個新的 stream，畫面才會重新接上
     pc.ontrack = (ev) => { const old = p.stream ? p.stream.getTracks() : []; if (!old.includes(ev.track)) p.stream = new MediaStream(old.concat(ev.track)); drawTiles(); };
-    pc.onicecandidate = (ev) => { if (ev.candidate) sendSignal(uid, 'cand', ev.candidate.toJSON()); };
+    // 連線候選一次會冒出好幾個：收集 120 毫秒再一起送，少寫很多次資料庫
+    pc.onicecandidate = (ev) => {
+      if (!ev.candidate) return;
+      (p.outCand || (p.outCand = [])).push(ev.candidate.toJSON());
+      if (!p.candTimer) p.candTimer = setTimeout(() => { p.candTimer = 0; const list = p.outCand.splice(0); if (list.length) sendSignal(uid, 'cand', list); }, 120);
+    };
     pc.onconnectionstatechange = () => {
       if (call.peers.get(uid) !== p) return;
       p.state = pc.connectionState;
@@ -8815,7 +8832,9 @@
           if (p && p.pc.signalingState === 'have-local-offer') { await p.pc.setRemoteDescription(data); await flushCandidates(p); }
         } else if (s.kind === 'cand') {
           const p = peerFor(s.from);
-          if (p.pc.remoteDescription) await p.pc.addIceCandidate(data); else p.pending.push(data);
+          for (const c of [].concat(data)) {
+            if (p.pc.remoteDescription) { try { await p.pc.addIceCandidate(c); } catch (e) { console.warn(e); } } else p.pending.push(c);
+          }
         }
       } catch (e) { console.warn('連線資訊處理失敗', e); }
     }
@@ -8841,8 +8860,9 @@
   async function prepareCall() {
     if (!canVideo()) { toast('這支手機不支援' + kindWord(call.kind) + '通話'); return false; }
     Object.assign(call, { peers: new Map(), started: 0, muted: false, camOff: false, ending: false, seen: new Set(), outs: [], outId: '', route: '' });
+    const ice = iceServers();
     try { call.local = await getMedia(); } catch (e) { console.warn(e); toast(mediaError(e)); return false; }
-    call.servers = await iceServers();
+    call.servers = await ice;
     return true;
   }
 
@@ -9019,6 +9039,7 @@
 
   function showIncoming(d) {
     call.incoming = d.id;
+    prefetchIce().catch(() => {});
     const who = member(d.from);
     const others = (d.to || []).filter((u) => u !== state.userId);
     callRoot().innerHTML = `
@@ -9382,6 +9403,7 @@
     }).join('')}</div>`;
   }
   function openCallPicker() {
+    prefetchIce().catch(() => {});
     const others = state.members.filter((m) => m.id !== state.userId);
     showSheet('call-form', {
       title: '打電話', submit: '開始通話',
