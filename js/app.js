@@ -11,7 +11,7 @@
   };
   // 版本：每次更新程式時，這裡和 version.txt 要改成同一個值。
   // App 回到前景時會比對 version.txt，不一樣就自動重新載入，不必手動關掉重開。
-  const VERSION = '2026-11-29 12:52';
+  const VERSION = '2026-11-29 13:18';
   // 面板顏色：[代號, 名稱, 主色, 副色]。顏色定義在 css/app.css 的「面板顏色」區塊。
   const THEMES = [
     ['', '日曆紅', '#D4282C', '#1F6B52'],
@@ -8318,6 +8318,7 @@
     else if (act === 'dm-call') startCall([el.dataset.id], 'voice');
     else if (act === 'call-mute') toggleMute();
     else if (act === 'call-sound') callSoundOn();
+    else if (act === 'call-diag') toggleCallDiag();
     else if (act === 'call-route') switchRoute();
     else if (act === 'call-cam') toggleCam();
     else if (act === 'call-flip') flipCamera();
@@ -9027,7 +9028,8 @@
         <div class="call-wait" id="call-wait">
           <div class="call-wait-faces">${others.map((u) => { const m = member(u); return m ? `<span class="avatar call-avatar" style="background:${esc(m.color)}">${esc(faceOf(m))}</span>` : ''; }).join('')}</div>
         </div>
-        <div class="call-top"><b>${esc(callNames(others))}</b><span id="call-status">準備中…</span></div>
+        <div class="call-top"><b>${esc(callNames(others))}</b><span id="call-status">準備中…</span><button class="call-diag-btn" data-act="call-diag">連線資訊</button></div>
+        <div class="call-diag" id="call-diag" hidden></div>
         <video id="call-local" autoplay playsinline muted></video>
         <button class="call-sound" id="call-sound" data-act="call-sound" hidden>🔊 聽不到聲音？點這裡</button>
         <div class="call-ctrls">
@@ -9047,6 +9049,51 @@
       if (d) checkAlone(d);
     }, 1000);
     updateCallView();
+  }
+  // ---- 通話的連線資訊：聽不到聲音時，看是網路沒通、對方沒送出聲音，還是這支手機沒播出來 ----
+  let diagTimer = 0;
+  const kb = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.round(n / 1024) + ' KB');
+  function toggleCallDiag() {
+    const box = document.getElementById('call-diag');
+    if (!box) return;
+    box.hidden = !box.hidden;
+    clearInterval(diagTimer);
+    if (!box.hidden) { drawCallDiag(); diagTimer = setInterval(drawCallDiag, 1000); }
+  }
+  async function drawCallDiag() {
+    const box = document.getElementById('call-diag');
+    if (!box || box.hidden || !call.local) { clearInterval(diagTimer); return; }
+    const mic = call.local.getAudioTracks()[0];
+    const turn = (call.servers || []).some((x) => [].concat(x.urls || []).some((u) => /^turns?:/.test(u)));
+    const rows = [`<li>我的麥克風：${mic ? (mic.readyState === 'live' ? (call.muted || !mic.enabled ? '靜音中' : (mic.muted ? '被系統暫停' : '有在收音')) : '已關閉') : '沒有'}</li>`,
+      `<li>中繼伺服器：${turn ? '有' : '沒有（不同網路可能接不通）'}</li>`];
+    for (const [uid, p] of call.peers) {
+      let sent = 0, got = 0, level = null, route = '';
+      try {
+        const st = await p.pc.getStats();
+        let pair = null;
+        st.forEach((r) => {
+          if (r.type === 'outbound-rtp' && r.kind === 'audio') sent += r.bytesSent || 0;
+          if (r.type === 'inbound-rtp' && r.kind === 'audio') { got += r.bytesReceived || 0; if (typeof r.audioLevel === 'number') level = r.audioLevel; }
+          if (r.type === 'candidate-pair' && r.state === 'succeeded' && (r.nominated || r.selected)) pair = r;
+        });
+        if (pair) { const lc = st.get(pair.localCandidateId); route = lc ? ({ host: '同一個網路', srflx: '直接連線', prflx: '直接連線', relay: '經過中繼' }[lc.candidateType] || lc.candidateType) : ''; }
+      } catch (e) { console.warn(e); }
+      const tile = document.querySelector(`#call-grid .call-tile[data-uid="${uid}"]`);
+      const a = tile && tile.querySelector('audio');
+      const prev = p.diag || { sent: 0, got: 0 };
+      const sending = sent > prev.sent, getting = got > prev.got;
+      p.diag = { sent, got };
+      const verdict = p.pc.connectionState !== 'connected' ? '還沒接通：可能是網路擋住了，兩邊換成同一個 Wi-Fi 試試'
+        : !getting ? '接通了，但沒收到' + nameOf(uid) + '的聲音：請' + nameOf(uid) + '檢查麥克風'
+        : a && a.paused ? '有收到聲音但沒有播放：點畫面一下'
+        : !sending ? '對方收不到你的聲音：檢查你的麥克風'
+        : '聲音雙向都有在傳；聽不到的話把手機貼近耳朵，或按「擴音」、調大音量';
+      rows.push(`<li><b>${esc(nameOf(uid))}</b>：${esc({ new: '準備中', connecting: '連線中', connected: '已接通', disconnected: '斷斷續續', failed: '連不上', closed: '已結束' }[p.pc.connectionState] || p.pc.connectionState)}${route ? '・' + route : ''}<br>
+        送出 ${kb(sent)}${sending ? '（有在傳）' : ''}・收到 ${kb(got)}${getting ? '（有在收）' : ''}${level !== null ? '・音量 ' + Math.round(level * 100) : ''}<br>
+        播放器：${a ? (a.paused ? '暫停' : '播放中') : '沒有'}<br><span class="diag-say">${esc(verdict)}</span></li>`);
+    }
+    box.innerHTML = `<ul>${rows.join('')}</ul><p>截圖這個畫面給爸爸，可以知道問題在哪裡。</p>`;
   }
   // 對方的聲音用獨立的播放器播（換了聲音來源時換一個新的）
   async function attachAudio(tile, tracks) {

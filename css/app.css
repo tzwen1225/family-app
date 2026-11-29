@@ -2844,3 +2844,11 @@ html[data-drink] .tab[data-count]::after { top: 1px; left: calc(50% + 6px); }
 .kb-quick { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 8px; }
 .kb-quick .btn { margin: 0; text-decoration: none; }
 .mic-steps { margin: 6px 0 4px; padding-left: 20px; font-size: 13px; line-height: 1.6; color: var(--ink-2); }
+/* 通話的連線資訊 */
+.call-top { position: relative; }
+.call-diag-btn { margin: 6px auto 0; display: block; min-height: 32px; padding: 4px 12px; border-radius: 999px; background: rgba(255, 255, 255, .18); color: #fff; font-size: 12px; border: 0; }
+.call-diag { position: absolute; left: 12px; right: 12px; top: calc(var(--safe-t) + 110px); z-index: 6; max-height: 50vh; overflow: auto; padding: 12px 14px; border-radius: 16px; background: rgba(0, 0, 0, .78); color: #fff; font-size: 13px; line-height: 1.6; }
+.call-diag ul { margin: 0; padding-left: 18px; }
+.call-diag li { margin-bottom: 8px; }
+.call-diag .diag-say { color: #FFD66B; font-weight: 700; }
+.call-diag p { margin: 4px 0 0; font-size: 12px; opacity: .8; }
