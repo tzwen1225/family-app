@@ -11,7 +11,7 @@
   };
   // 版本：每次更新程式時，這裡和 version.txt 要改成同一個值。
   // App 回到前景時會比對 version.txt，不一樣就自動重新載入，不必手動關掉重開。
-  const VERSION = '2026-11-29 13:20';
+  const VERSION = '2026-11-29 13:24';
   // 面板顏色：[代號, 名稱, 主色, 副色]。顏色定義在 css/app.css 的「面板顏色」區塊。
   const THEMES = [
     ['', '日曆紅', '#D4282C', '#1F6B52'],
@@ -8698,6 +8698,7 @@
   const callNames = (ids) => ids.map(nameOf).join('、');
   const liveCall = (d) => d.status !== 'ended' && Date.now() - (d.created_at || 0) < 3 * 3600000;
 
+  const hasTurn = () => (call.servers || []).some((x) => [].concat(x.urls || []).some((u) => /^turns?:/.test(u)));
   async function iceServers() {
     try { const r = await Api.callIce(); if (r && Array.isArray(r.iceServers) && r.iceServers.length) return r.iceServers; }
     catch (e) { console.warn('拿不到中繼伺服器', e); }
@@ -9079,7 +9080,11 @@
     let warn = '';
     for (const [uid, p] of call.peers) {
       if (p.pc.connectionState !== 'connected') {
-        if (call.started && Date.now() - (p.since || (p.since = Date.now())) > 15000) warn = '和' + nameOf(uid) + '一直連不上，請兩邊換成同一個 Wi-Fi 試試';
+        const wait = Date.now() - (p.since || (p.since = Date.now()));
+        // 卡在連線中超過 12 秒：自動重連一次
+        if (wait > 12000 && !p.retried) { p.retried = true; restartPeer(uid); }
+        if (wait > 15000) warn = hasTurn() ? '和' + nameOf(uid) + '一直連不上，請兩邊都掛掉、重開 App 再打一次'
+          : '連不上' + nameOf(uid) + '：中繼伺服器沒有設定，用 5G／4G 時會接不通。請先兩邊連同一個 Wi-Fi，或請爸爸到「設定」填 TURN 金鑰';
         continue;
       }
       p.since = 0;
