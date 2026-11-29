@@ -2843,3 +2843,4 @@ html[data-drink] .tab[data-count]::after { top: 1px; left: calc(50% + 6px); }
 .kid-web-on { margin: 8px 0 0; padding: 10px 12px; border-radius: 12px; background: var(--soft, #EEF4DF); font-size: 14px; }
 .kb-quick { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 8px; }
 .kb-quick .btn { margin: 0; text-decoration: none; }
+.mic-steps { margin: 6px 0 4px; padding-left: 20px; font-size: 13px; line-height: 1.6; color: var(--ink-2); }

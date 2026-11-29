@@ -11,7 +11,7 @@
   };
   // 版本：每次更新程式時，這裡和 version.txt 要改成同一個值。
   // App 回到前景時會比對 version.txt，不一樣就自動重新載入，不必手動關掉重開。
-  const VERSION = '2026-11-29 10:19';
+  const VERSION = '2026-11-29 12:52';
   // 面板顏色：[代號, 名稱, 主色, 副色]。顏色定義在 css/app.css 的「面板顏色」區塊。
   const THEMES = [
     ['', '日曆紅', '#D4282C', '#1F6B52'],
@@ -1612,6 +1612,36 @@
       out.innerHTML = `<div class="pt-row bad"><p>${/not-found|unimplemented|internal/i.test(code) ? '測試功能還沒部署：請到 GitHub → Actions →「部署 Firebase」按一次 Run workflow。' : '測試沒有完成，請確認網路後再試。'}</p><code>${esc(code.slice(0, 80))}</code></div>`;
     }
     btn.disabled = false; btn.textContent = label;
+  }
+  // ---- 麥克風檢查：通話前先確認這支手機有沒有允許 App 用麥克風 ----
+  function micTestHtml() {
+    return `
+      <section class="card-list">
+        <h2>麥克風檢查<small>語音通話聽不到你的聲音時用</small></h2>
+        <p class="hint">按下去會跟手機要一次麥克風權限，跳出詢問時請按「允許」。</p>
+        <div class="pt-btns"><button class="btn ghost small" data-act="mic-test">檢查麥克風</button></div>
+        <div id="mic-out" aria-live="polite"></div>
+      </section>`;
+  }
+  async function runMicTest() {
+    const out = document.getElementById('mic-out');
+    const say = (html) => { if (out) out.innerHTML = html; };
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return say('<p class="hint">這支手機的瀏覽器不支援麥克風。</p>');
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+      s.getTracks().forEach((t) => t.stop());
+      say('<p class="hint ok">麥克風可以用，接語音通話沒問題。</p>');
+    } catch (e) {
+      console.warn(e);
+      say(e && e.name === 'NotAllowedError'
+        ? `<p class="hint">麥克風被擋住了。請照下面檢查（改完把 App 從背景完全關掉再打開）：</p>
+           <ol class="mic-steps">
+             <li>iPhone「設定 → App → Safari → 麥克風」改成「詢問」或「允許」。</li>
+             <li>如果有開「螢幕使用時間」：「設定 → 螢幕使用時間 → 內容與隱私權限制 → 麥克風」要選「允許變更」，並確認 Safari 有打開。</li>
+             <li>還是不行：在 Safari 打開這個 App 的網址，按網址列左邊的「大小」圖示 →「網站設定」→ 麥克風選「允許」。</li>
+           </ol>`
+        : '<p class="hint">打不開麥克風（' + esc(e && e.name || '未知原因') + '），請確認沒有其他 App 正在用麥克風或在通話中。</p>');
+    }
   }
   function pushTestHtml() {
     return `
@@ -6545,6 +6575,7 @@
       </section>
       ${pushSectionHtml()}
       ${pushTestHtml()}
+      ${micTestHtml()}
       ${notifyPrefsHtml()}
       ${shareHtml()}
       <h3 class="set-group">家庭設定</h3>
@@ -8123,6 +8154,7 @@
     else if (act === 'gs-open') openSearch();
     else if (act === 'notices') openNotices();
     else if (act === 'push-test') runPushTest(el);
+    else if (act === 'mic-test') runMicTest();
     else if (/^share-(new|off|copy|hide)$/.test(act)) shareAct(act, el);
     else if (act === 'notice-go') { closeSheet(); goTab(noticeTab(el.dataset.tag)); }
     else if (act === 'notify-kind') toggleNotifyKind(el.dataset.kind);
@@ -8686,7 +8718,7 @@
     });
   }
   const mediaError = (e) => (e && e.name === 'NotAllowedError'
-    ? (call.kind === 'voice' ? '沒有麥克風的權限。請到 iPhone 的「設定」允許這個 App 使用麥克風。' : '沒有相機或麥克風的權限。請到 iPhone 的「設定」允許這個 App 使用相機和麥克風。')
+    ? (call.kind === 'voice' ? '沒有麥克風的權限。請到 App 的「設定 → 麥克風檢查」照著步驟打開。' : '沒有相機或麥克風的權限。請到 iPhone 的「設定」允許這個 App 使用相機和麥克風。')
     : (call.kind === 'voice' ? '打不開麥克風，請確認沒有其他 App 正在使用。' : '打不開相機或麥克風，請確認沒有其他 App 正在使用。'));
   // 語音通話也先留一條影像通道（沒有畫面），之後「改成視訊」時直接把鏡頭放上去，不用重新連線
   const videoSender = (pc) => { const t = pc.getTransceivers().find((x) => x.receiver && x.receiver.track && x.receiver.track.kind === 'video'); return t ? t.sender : null; };
