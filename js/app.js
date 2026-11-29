@@ -11,7 +11,7 @@
   };
   // 版本：每次更新程式時，這裡和 version.txt 要改成同一個值。
   // App 回到前景時會比對 version.txt，不一樣就自動重新載入，不必手動關掉重開。
-  const VERSION = '2026-11-29 13:18';
+  const VERSION = '2026-11-29 13:20';
   // 面板顏色：[代號, 名稱, 主色, 副色]。顏色定義在 css/app.css 的「面板顏色」區塊。
   const THEMES = [
     ['', '日曆紅', '#D4282C', '#1F6B52'],
@@ -8707,8 +8707,10 @@
   const kindWord = (k) => (k === 'voice' ? '語音' : '視訊');
   // 聲音從哪裡出來：iPhone 會依麥克風的設定決定（實測 iOS 27）：開著回音消除走「聽筒」，關掉回音消除走「擴音」。
   // 網頁的 setSinkId 對通話聲音沒有作用，所以用這個方式。語音通話預設聽筒；視訊通話固定擴音（開著鏡頭 iPhone 會自己用喇叭）。
+  const ROUTE_KEY = 'family-call-route';
   function micConstraints() {
-    if (!call.route) call.route = 'ear';
+    // 語音通話預設擴音（一定聽得到）；切成聽筒後會記住，下次照上次的
+    if (!call.route) { let r = ''; try { r = localStorage.getItem(ROUTE_KEY) || ''; } catch (e) { /* 忽略 */ } call.route = r === 'ear' ? 'ear' : 'spk'; }
     const ec = !(call.kind === 'voice' && call.route === 'spk');
     return { echoCancellation: ec, noiseSuppression: true, autoGainControl: true };
   }
@@ -8745,7 +8747,11 @@
       if (call.peers.get(uid) !== p) return;
       p.state = pc.connectionState;
       if (p.state === 'connected' && !call.started) call.started = Date.now();
-      if (p.state === 'failed') { toast('和' + nameOf(uid) + '的連線中斷了'); closePeer(uid); }
+      if (p.state === 'failed') {
+        // 先重試一次（換網路、訊號不好時常常救得回來），還是不行才關掉
+        if (!p.retried) { p.retried = true; toast('和' + nameOf(uid) + '的連線不穩，重新連線中…'); restartPeer(uid); }
+        else { toast('和' + nameOf(uid) + '的連線中斷了'); closePeer(uid); }
+      }
       drawTiles();
     };
     drawTiles();
@@ -8757,6 +8763,18 @@
     try { p.pc.close(); } catch (e) { /* 已經關了 */ }
     call.peers.delete(uid);
     drawTiles();
+  }
+  async function restartPeer(uid) {
+    const p = call.peers.get(uid);
+    if (!p) return;
+    try { if (p.pc.restartIce) p.pc.restartIce(); } catch (e) { console.warn(e); }
+    if (state.userId < uid) {
+      try {
+        const offer = await p.pc.createOffer({ iceRestart: true });
+        await p.pc.setLocalDescription(offer);
+        sendSignal(uid, 'offer', { type: offer.type, sdp: offer.sdp });
+      } catch (e) { console.warn('重新連線失敗', e); }
+    }
   }
   async function offerTo(uid) {
     const p = peerFor(uid);
@@ -8791,7 +8809,7 @@
           await flushCandidates(p);
         } else if (s.kind === 'answer') {
           const p = call.peers.get(s.from);
-          if (p && !p.pc.remoteDescription) { await p.pc.setRemoteDescription(data); await flushCandidates(p); }
+          if (p && p.pc.signalingState === 'have-local-offer') { await p.pc.setRemoteDescription(data); await flushCandidates(p); }
         } else if (s.kind === 'cand') {
           const p = peerFor(s.from);
           if (p.pc.remoteDescription) await p.pc.addIceCandidate(data); else p.pending.push(data);
@@ -9030,6 +9048,7 @@
         </div>
         <div class="call-top"><b>${esc(callNames(others))}</b><span id="call-status">準備中…</span><button class="call-diag-btn" data-act="call-diag">連線資訊</button></div>
         <div class="call-diag" id="call-diag" hidden></div>
+        <p class="call-warn" id="call-warn" role="status" hidden></p>
         <video id="call-local" autoplay playsinline muted></video>
         <button class="call-sound" id="call-sound" data-act="call-sound" hidden>🔊 聽不到聲音？點這裡</button>
         <div class="call-ctrls">
@@ -9043,12 +9062,37 @@
     document.body.classList.add('in-call');
     if (navigator.wakeLock) navigator.wakeLock.request('screen').then((w) => { call.wake = w; }).catch(() => {});
     clearInterval(call.tick);
+    call.ticks = 0;
     call.tick = setInterval(() => {
       updateCallView();
+      if (++call.ticks % 2 === 0) checkAudioHealth();
       const d = call.id && state.calls.find((x) => x.id === call.id);
       if (d) checkAlone(d);
     }, 1000);
     updateCallView();
+  }
+  // 自動檢查：接通後一直沒收到對方的聲音、或聲音沒在播，就在畫面上提示；麥克風被系統中斷就重開
+  async function checkAudioHealth() {
+    if (!call.local || !call.id) return;
+    const mic = call.local.getAudioTracks()[0];
+    if (!mic || mic.readyState === 'ended') { reMic().catch((e) => console.warn('麥克風重開失敗', e)); return; }
+    let warn = '';
+    for (const [uid, p] of call.peers) {
+      if (p.pc.connectionState !== 'connected') {
+        if (call.started && Date.now() - (p.since || (p.since = Date.now())) > 15000) warn = '和' + nameOf(uid) + '一直連不上，請兩邊換成同一個 Wi-Fi 試試';
+        continue;
+      }
+      p.since = 0;
+      let got = 0;
+      try { (await p.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') got += r.bytesReceived || 0; }); } catch (e) { continue; }
+      const grew = got > (p.lastGot || 0);
+      p.lastGot = got;
+      p.quiet = grew ? 0 : (p.quiet || 0) + 1;
+      if (p.quiet >= 3) warn = '收不到' + nameOf(uid) + '的聲音，請' + nameOf(uid) + '確認麥克風沒有被擋住';
+    }
+    const box = document.getElementById('call-warn');
+    if (box) { box.hidden = !warn; box.textContent = warn; }
+    callSoundOn();
   }
   // ---- 通話的連線資訊：聽不到聲音時，看是網路沒通、對方沒送出聲音，還是這支手機沒播出來 ----
   let diagTimer = 0;
@@ -9129,6 +9173,7 @@
     call.route = prev === 'spk' ? 'ear' : 'spk';
     try {
       await reMic();
+      try { localStorage.setItem(ROUTE_KEY, call.route); } catch (e) { /* 忽略 */ }
       toast(call.route === 'ear' ? '改用聽筒，請把手機貼近耳朵' : '改用擴音');
     } catch (e) {
       console.warn('切換聽筒／擴音失敗', e);
@@ -9217,6 +9262,8 @@
     document.querySelectorAll('#call-grid audio, #call-grid video').forEach((el) => { if (el.srcObject && el.paused) el.play().catch((e) => console.warn('播不出聲音', e)); });
     setTimeout(updateCallView, 300);
   }
+  // 從別的 App 切回來：通話的聲音重新播、檢查一次
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && call.id) { callSoundOn(); checkAudioHealth(); } });
   // 通話中點畫面任何地方：順便把被擋住的聲音播出來（iPhone 要使用者點過才肯播）
   document.addEventListener('touchend', (ev) => {
     if (ev.target.closest && ev.target.closest('#call-view') && document.querySelector('#call-grid audio')) callSoundOn();
