@@ -11,7 +11,7 @@
   };
   // 版本：每次更新程式時，這裡和 version.txt 要改成同一個值。
   // App 回到前景時會比對 version.txt，不一樣就自動重新載入，不必手動關掉重開。
-  const VERSION = '2026-11-29 13:24';
+  const VERSION = '2026-11-29 13:44';
   // 面板顏色：[代號, 名稱, 主色, 副色]。顏色定義在 css/app.css 的「面板顏色」區塊。
   const THEMES = [
     ['', '日曆紅', '#D4282C', '#1F6B52'],
@@ -7622,7 +7622,9 @@
     },
     'turn-form': {
       read: (f) => ({ key_id: f.key_id.value.trim(), api_token: f.api_token.value.trim() }),
-      check: (x) => (!x.key_id || !x.api_token ? '兩個欄位都要填' : /\s/.test(x.key_id + x.api_token) ? '中間不會有空白，請重新複製一次' : null),
+      check: (x) => (!x.key_id || !x.api_token ? '兩個欄位都要填' : /\s/.test(x.key_id + x.api_token) ? '中間不會有空白，請重新複製一次'
+        : !/^[0-9a-f]{32}$/i.test(x.key_id) ? 'Turn Token ID 不對：應該是 Cloudflare 給的 32 個英數字（不是帳號或名稱）'
+        : x.api_token.length < 40 ? 'API Token 太短：應該是 Cloudflare 給的 64 個英數字' : null),
       save: (x) => Api.setDoc('secrets', 'turn', { key_id: x.key_id, api_token: x.api_token, updated_by: state.userId, updated_at: Date.now() }),
       done: '已儲存'
     },
