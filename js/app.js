@@ -11,7 +11,7 @@
   };
   // 版本：每次更新程式時，這裡和 version.txt 要改成同一個值。
   // App 回到前景時會比對 version.txt，不一樣就自動重新載入，不必手動關掉重開。
-  const VERSION = '2026-11-30 17:56';
+  const VERSION = '2026-11-30 23:54';
   // 面板顏色：[代號, 名稱, 主色, 副色]。顏色定義在 css/app.css 的「面板顏色」區塊。
   const THEMES = [
     ['', '日曆紅', '#D4282C', '#1F6B52'],
@@ -269,6 +269,7 @@
     pins: [], pinsOpen: false,   // 聊天室置頂的訊息
     unreadFrom: null, unreadJump: false,   // 進聊天室時上次讀到的時間點（畫「以下是新訊息」用）
     quiet: null,             // 聊天免打擾時段 { on, start, end }
+    features: null,          // 全家的功能開關 { dm: 個人聊天室 }
     kidLinks: null,          // 小朋友點連結的規則 { mode: allow|ask|block|list, allow: [網域] }
     notices: [], notifyOff: null, share: null,   // App 裡的通知紀錄；我關掉的推播種類（null = 還沒讀）
     previews: {},            // 連結預覽
@@ -603,7 +604,7 @@
       Api.watchList('albums', (list) => { state.albums = list; if (state.tab === 'notes' && state.notesView === 'album' && !$sheet.innerHTML) render(); }),
       Api.watchList('chat_pins', (list) => { state.pins = list; drawPins(); if (state.tab === 'chat') refreshChat(false); }),
       Api.watchWhere('notifications', 'uid', state.userId, (list) => { state.notices = list; drawBell(); }),
-      Api.watchList('settings', (list) => { state.quiet = findById(list, 'chat_quiet') || null; const before = kidNoWeb(); state.kidLinks = findById(list, 'kid_links') || null; scheduleKidWeb(); if ((state.tab === 'me' || before !== kidNoWeb()) && !$sheet.innerHTML) render(); }),
+      Api.watchList('settings', (list) => { state.quiet = findById(list, 'chat_quiet') || null; const before = kidNoWeb(); state.kidLinks = findById(list, 'kid_links') || null; scheduleKidWeb(); const dmBefore = dmOn(); state.features = findById(list, 'features') || null; onFeatures(dmBefore); if ((state.tab === 'me' || before !== kidNoWeb()) && !$sheet.innerHTML) render(); }),
       Api.watchList('shopping', (list) => { state.shopping = list; refreshShop(); }),
       // 資料卡：家長看全部；小朋友只讀得到自己新增的（安全規則也是這樣擋）
       (amChild() ? (cb) => Api.watchWhere('cards', 'created_by', state.userId, cb) : (cb) => Api.watchList('cards', cb))(
@@ -2593,7 +2594,7 @@
   }
 
   function viewChat() {
-    if (DM_ENABLED && state.dmWith && member(state.dmWith)) return viewDm();
+    if (dmOn() && state.dmWith && member(state.dmWith)) return viewDm();
     state.dmWith = null;
     // 標題、視訊、搜尋固定在最上面，訊息再多往上捲也不會不見
     return `
@@ -2603,7 +2604,7 @@
         <button class="icon-btn call-start-btn" data-act="call-pick" aria-label="打電話（語音或視訊）">${sm('phone', PHONE_SVG)}</button>
         <button class="icon-btn ${state.chatSearch ? 'on' : ''}" data-act="chat-search" aria-label="${state.chatSearch ? '關閉搜尋' : '搜尋訊息'}" aria-pressed="${state.chatSearch}">${sm('search', ICON.search)}</button>
       </header>
-      ${DM_ENABLED ? `<nav class="rooms" id="rooms" aria-label="聊天室">${roomsHtml()}</nav>` : ''}
+      ${dmOn() ? `<nav class="rooms" id="rooms" aria-label="聊天室">${roomsHtml()}</nav>` : ''}
       <div id="call-banner">${callBannerHtml()}</div>
       <div id="chat-pins">${pinsHtml()}</div>
       ${state.chatSearch ? `<input id="chat-q" class="search" type="search" placeholder="搜尋訊息" value="${esc(state.chatQuery)}" autocomplete="off" aria-label="搜尋訊息">` : ''}
@@ -2614,8 +2615,25 @@
   // ================= 一對一私訊 =================
   // 每兩個人一個房間：dm_rooms/{兩人UID照順序用_接起來}，底下 messages 是訊息、images 是照片原圖。
   // 房間文件只放 read = { UID: 讀到的時間 }。只有這兩個人看得到（爸媽也看不到小朋友之間的私訊）。
-  // 私訊功能已取消（資料保留在資料庫，畫面不再顯示）。要恢復把這裡改成 true。
-  const DM_ENABLED = false;
+  // 私訊要不要開：家長在「設定 → 家庭設定 → 個人聊天室」切換（settings/features.dm），全家一起生效。
+  // 關掉時畫面不顯示、也不能傳（安全規則也擋），舊訊息留在資料庫，再打開就看得到。
+  const dmOn = () => !!(state.features && state.features.dm === true);
+  function onFeatures(before) {
+    const now = dmOn();
+    if (now === before) return;
+    if (now) startDmWatch();
+    else { dmWatch.forEach((off) => off()); dmWatch = []; state.dmWith = null; syncAppBadge(); }
+    if (!$sheet.innerHTML) render();
+  }
+  async function setDmOn(on) {
+    try {
+      await Api.setDoc('settings', 'features', { dm: on });
+      const before = dmOn();
+      state.features = { id: 'features', dm: on };
+      onFeatures(before);
+      toast(on ? '個人聊天室已開啟' : '個人聊天室已關閉');
+    } catch (e) { console.warn(e); toast('沒有存到，請再試一次'); }
+  }
   let dmWatch = [];
   const dmRoom = (uid) => [state.userId, uid].sort().join('_');
   const dmPath = (uid) => 'dm_rooms/' + dmRoom(uid) + '/messages';
@@ -2623,9 +2641,9 @@
   const dmMsgs = (uid) => state.dm[dmRoom(uid)] || [];
   const dmReadOf = (uid, who) => (((state.dmRooms[dmRoom(uid)] || {}).read) || {})[who] || 0;
   const dmUnread = (uid) => { const r = dmReadOf(uid, state.userId); return dmMsgs(uid).filter((m) => m.sender !== state.userId && !m.recalled && m.sent_at > r).length; };
-  const dmUnreadAll = () => (DM_ENABLED && state.userId ? dmOthers().reduce((t, m) => t + dmUnread(m.id), 0) : 0);
+  const dmUnreadAll = () => (dmOn() && state.userId ? dmOthers().reduce((t, m) => t + dmUnread(m.id), 0) : 0);
   function startDmWatch() {
-    if (!DM_ENABLED || dmWatch.length || !state.userId || !Api.watchRecent) return;
+    if (!dmOn() || dmWatch.length || !state.userId || !Api.watchRecent) return;
     dmOthers().forEach((m) => {
       const room = dmRoom(m.id);
       dmWatch.push(Api.watchRecent('dm_rooms/' + room + '/messages', 300, (list) => {
@@ -2659,7 +2677,7 @@
       dmOthers().map((m) => chip(m.id, m.display_name, avatarHtml(m, 'xs'), dmUnread(m.id), state.dmWith === m.id)).join('');
   }
   function openDm(uid) {
-    state.dmWith = DM_ENABLED && uid && member(uid) && uid !== state.userId ? uid : null;
+    state.dmWith = dmOn() && uid && member(uid) && uid !== state.userId ? uid : null;
     state.dmSel = null; state.chatSearch = false;
     if (state.tab !== 'chat') goTab('chat'); else render();
     if (state.dmWith) { markDmRead(state.dmWith); scrollDm(); setTimeout(() => { const i = document.getElementById('dm-input'); if (i && !matchMedia('(hover: none)').matches) i.focus(); }, 50); }
@@ -6585,6 +6603,11 @@
         ${amChild() ? '' : '<button class="btn ghost small" data-act="quiet-edit">設定時段</button>'}
       </section>
       <section class="card-list">
+        <h2>個人聊天室<small>${amChild() ? '由家長管理' : '一對一私訊，隨時可以開關'}</small></h2>
+        <p class="hint">${dmOn() ? '目前開啟：聊天室上方可以切換到和某個人的私訊，只有對話的兩個人看得到。' : '目前關閉：只有全家聊天室。關掉時以前的私訊會保留，再打開就看得到。'}</p>
+        ${amChild() ? '' : `<button class="btn ${dmOn() ? 'ghost' : ''} small" data-act="dm-toggle">${dmOn() ? '關閉個人聊天室' : '開啟個人聊天室'}</button>`}
+      </section>
+      <section class="card-list">
         <h2>小朋友點連結<small>${amChild() ? '由家長管理' : '聊天室裡的連結'}</small></h2>
         <p class="hint">目前：${esc((LINK_MODES.find((x) => x[0] === kidLinkSet().mode) || LINK_MODES[1])[1])}${kidLinkSet().mode === 'list' ? '（' + esc(kidLinkSet().allow.join('、') || '沒有網站') + '）' : ''}</p>
         ${amChild() ? '' : '<button class="btn ghost small" data-act="links-edit">設定規則</button>'}
@@ -8312,7 +8335,8 @@
     else if (act === 'call-back') { const to = (el.dataset.to || '').split(',').filter((u) => member(u)); if (to.length) startCall(to, el.dataset.kind); }
     else if (act === 'member-card') openMemberCard(el.dataset.id);
     else if (act === 'mc-call') { closeSheet(); startCall([el.dataset.id], el.dataset.kind); }
-    else if (act === 'mc-chat') { closeSheet(); if (DM_ENABLED) openDm(el.dataset.id); else { state.dmWith = null; goTab('chat'); const i = document.getElementById('chat-input'); const m = member(el.dataset.id); if (i && m && !i.value) { i.value = '@' + m.display_name + ' '; state.draft = i.value; } } }
+    else if (act === 'dm-toggle') { if (!amChild()) setDmOn(!dmOn()); }
+    else if (act === 'mc-chat') { closeSheet(); if (dmOn()) openDm(el.dataset.id); else { state.dmWith = null; goTab('chat'); const i = document.getElementById('chat-input'); const m = member(el.dataset.id); if (i && m && !i.value) { i.value = '@' + m.display_name + ' '; state.draft = i.value; } } }
     else if (act === 'dm-open') openDm(el.dataset.id);
     else if (act === 'dm-photo') openImage(el.dataset.id, state.dmWith);
     else if (act === 'dm-sel') { state.dmSel = state.dmSel === el.dataset.id ? null : el.dataset.id; const l = document.getElementById('dm-list'); if (l) l.innerHTML = dmListHtml(state.dmWith); }

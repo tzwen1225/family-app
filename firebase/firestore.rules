@@ -333,7 +333,10 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['mode', 'allow', 'open_until'])
         && (!('open_until' in request.resource.data) || request.resource.data.open_until is map)
         && request.resource.data.mode in ['allow', 'ask', 'list', 'block']
-        && request.resource.data.allow is list && request.resource.data.allow.size() <= 30));
+        && request.resource.data.allow is list && request.resource.data.allow.size() <= 30)
+        || (id == 'features'
+        && request.resource.data.keys().hasOnly(['dm'])
+        && request.resource.data.dm is bool));
       allow delete: if false;
     }
 
@@ -771,7 +774,9 @@ service cloud.firestore {
       allow create, update: if inRoom() && request.resource.data.keys().hasOnly(['read']) && request.resource.data.read is map;
       match /messages/{id} {
         allow read: if inRoom();
+        // 家長在設定裡把個人聊天室關掉時，不能再傳
         allow create: if inRoom()
+          && get(/databases/$(database)/documents/settings/features).data.get('dm', false) == true
           && request.resource.data.keys().hasOnly(['sender', 'text', 'thumb', 'image_id', 'sent_at'])
           && request.resource.data.sender == request.auth.uid
           && request.resource.data.text is string && request.resource.data.text.size() <= 2000
