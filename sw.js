@@ -2,7 +2,7 @@
 // 策略：程式檔先用手機上存的那一份（馬上顯示），同時在背景向伺服器拿新的，存起來給下次用。
 // 有新版本時，App 會比對 version.txt，通知這裡把檔案全部換新，再重新載入。
 // 只處理本站的檔案，Firebase 的資料請求完全不經過這裡。
-const CACHE = 'family-shell-v192';
+const CACHE = 'family-shell-v193';
 const SHELL = [
   './', 'index.html', 'css/app.css',
   'js/config.js', 'js/holidays.js', 'js/api.js', 'js/app.js', 'vendor/firebase.js',
@@ -71,6 +71,7 @@ self.addEventListener('push', (e) => {
     body: n.body || d.body || '有新的訊息',
     icon: 'icons/icon-192.png',
     tag: d.tag || undefined,
+    renotify: !!d.tag,     // 同一類的新通知取代舊的時，還是要響一聲、跳出來
     data: { tab: tabFor(d.tag) }
   }));
 });

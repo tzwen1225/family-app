@@ -23,16 +23,27 @@ const { getMessaging } = require('firebase-admin/messaging');
 
 initializeApp();
 // 家用流量很小，限制同時執行的數量，避免程式出錯時產生意外費用
-setGlobalOptions({ maxInstances: 3 });
+// cpu 1：預設只有 1/6 顆 CPU，冷啟動要好幾秒；給一整顆，叫醒和處理都快很多（只算實際執行的時間，家用量在免費額度內）
+setGlobalOptions({ maxInstances: 3, cpu: 1 });
 
 const db = getFirestore();
 const APP_URL = 'https://tzwen1225.github.io/family-app/';
 const clip = (text) => (String(text || '').length > 120 ? String(text).slice(0, 120) + '…' : String(text || ''));
 
+// 常用但很少變的資料，留在伺服器記憶體一小段時間，不用每次通知都重讀（同時有人在讀就共用同一次）
+const memo = new Map();
+function cached(key, ms, load) {
+  const hit = memo.get(key);
+  if (hit && Date.now() < hit.until) return hit.p;
+  const p = load();
+  memo.set(key, { p, until: Date.now() + ms });
+  p.catch(() => memo.delete(key));
+  return p;
+}
+const membersList = () => cached('members', 5 * 60000, () => db.collection('members').get().then((snap) => snap.docs.map((d) => ({ id: d.id, ...d.data() }))));
 async function memberNames() {
-  const snap = await db.collection('members').get();
   const names = {};
-  snap.forEach((d) => { names[d.id] = d.data().display_name || '家人'; });
+  (await membersList()).forEach((m) => { names[m.id] = m.display_name || '家人'; });
   return names;
 }
 
@@ -46,20 +57,22 @@ async function notify(uids, title, body, tag, badges) {
   if (!everyone.length) return;
   const kind = notifyKind(tag);
   // App 裡的「通知」頁：聊天以外的都記一筆（聊天室自己有未讀數），留 14 天。關掉推播的種類還是會記在這裡。
+  let record = null;
   if (kind !== 'chat' && kind !== 'call') {
     const batch = db.batch(), at = Date.now();
     everyone.forEach((uid) => batch.set(db.collection('notifications').doc(), { uid, title: String(title).slice(0, 80), body: String(body || '').slice(0, 200), tag: String(tag || ''), kind, at }));
-    await batch.commit().catch((e) => logger.warn('通知紀錄沒存到', e));
+    record = batch.commit().catch((e) => logger.warn('通知紀錄沒存到', e));   // 跟推播同時進行，不用等它
   }
-  let targets = everyone;
-  if (kind !== 'checkin' && kind !== 'call' && kind !== 'other') {
-    const prefs = await db.collection('notify_prefs').get().catch(() => ({ docs: [] }));
-    const off = prefs.docs.filter((d) => Array.isArray(d.data().off) && d.data().off.includes(kind)).map((d) => d.id);
-    targets = everyone.filter((uid) => !off.includes(uid));
-  }
-  if (!targets.length) return;
-  const snap = await db.collection('push_tokens').where('uid', 'in', targets).get();
-  if (snap.empty) return;
+  // 誰關掉了這種通知、各人手機的推播代碼：同時讀
+  const usePrefs = kind !== 'checkin' && kind !== 'call' && kind !== 'other';
+  const [prefs, tokenSnap] = await Promise.all([
+    usePrefs ? cached('prefs', 60000, () => db.collection('notify_prefs').get()).catch(() => ({ docs: [] })) : { docs: [] },
+    db.collection('push_tokens').where('uid', 'in', everyone.slice(0, 30)).get()
+  ]);
+  const off = prefs.docs.filter((d) => Array.isArray(d.data().off) && d.data().off.includes(kind)).map((d) => d.id);
+  const targets = everyone.filter((uid) => !off.includes(uid));
+  const snap = { docs: tokenSnap.docs.filter((d) => targets.includes(d.data().uid)) };
+  if (!snap.docs.length) { await record; return; }
 
   // badges：{ uid: 未讀數 }，手機收到後把 App 圖示右上角的數字改成這個（同一個數字的人一起送）
   const groups = new Map();
@@ -90,6 +103,7 @@ async function notify(uids, title, body, tag, badges) {
     logger.warn('通知沒有送達', r.error && r.error.code);
     return r.error && dead.includes(r.error.code) ? order[i].ref.delete() : null;
   }));
+  await record;
   logger.info(`通知「${title}」：成功 ${result.successCount}，失敗 ${result.failureCount}`);
 }
 
@@ -97,15 +111,18 @@ exports.onChatMessage = onDocumentCreated('messages/{id}', async (event) => {
   const m = event.data.data();
   if (m.checkin) return;     // 報平安順便貼到聊天室的那一則：爸媽已經有報平安的通知了，不再多跳一次
   if (m.call_log && !m.call_log.missed) return;   // 講完電話的通話紀錄不用通知（未接來電照常通知）
-  const names = await memberNames();
+  // 成員、免打擾、誰正在看聊天室：同時讀
+  const [names, muted, presence] = await Promise.all([
+    memberNames(),
+    quietKids(Date.now()),   // 免打擾時段：小朋友不收聊天通知（打開 App 還是看得到）
+    db.collection('presence').get().then((snap) => snap.docs).catch((e) => { logger.warn('讀不到上線狀態', e); return []; })
+  ]);
   const others = Object.keys(names).filter((uid) => uid !== m.sender);
   const who = names[m.sender] || '家人', body = m.image_id ? '傳了一張照片' : m.audio_id ? '傳了一則語音訊息' : clip(m.text);
-  const muted = await quietKids(Date.now());   // 免打擾時段：小朋友不收聊天通知（打開 App 還是看得到）
   // 被 @ 的人、被引用回覆的人，通知標題不一樣
   const at = (Array.isArray(m.mentions) ? m.mentions : []).filter((uid) => others.includes(uid));
   const replied = m.reply_to && others.includes(m.reply_to.sender) && !at.includes(m.reply_to.sender) ? [m.reply_to.sender] : [];
   // 正開著聊天室在看的人不用再跳通知（App 每 60 秒回報一次；超過 90 秒沒回報就當作已經離開）
-  const presence = await db.collection('presence').get().then((snap) => snap.docs).catch((e) => { logger.warn('讀不到上線狀態', e); return []; });
   const watching = presence.filter((d) => { const p = d.data(); return p.online === true && p.in_chat === true && Date.now() - (p.last_seen || 0) < 90000; }).map((d) => d.id);
   const awake = (list) => list.filter((uid) => !muted.includes(uid) && !watching.includes(uid));
   const badges = await unreadBadges(others, presence).catch((e) => { logger.warn('算不出未讀數', e); return null; });
@@ -142,10 +159,9 @@ function inQuiet(q, now) {
 }
 async function quietKids(now) {
   try {
-    const q = await db.doc('settings/chat_quiet').get();
+    const q = await cached('quiet', 60000, () => db.doc('settings/chat_quiet').get());
     if (!q.exists || !inQuiet(q.data(), now)) return [];
-    const members = await db.collection('members').get();
-    return members.docs.filter((d) => d.data().child === true).map((d) => d.id);
+    return (await membersList()).filter((m) => m.child === true).map((m) => m.id);
   } catch (e) { logger.warn('讀不到免打擾設定', e); return []; }
 }
 exports._inQuiet = inQuiet;   // 給測試用
