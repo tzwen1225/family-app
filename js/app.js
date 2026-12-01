@@ -11,7 +11,7 @@
   };
   // 版本：每次更新程式時，這裡和 version.txt 要改成同一個值。
   // App 回到前景時會比對 version.txt，不一樣就自動重新載入，不必手動關掉重開。
-  const VERSION = '2026-11-30 23:54';
+  const VERSION = '2026-12-01 09:53';
   // 面板顏色：[代號, 名稱, 主色, 副色]。顏色定義在 css/app.css 的「面板顏色」區塊。
   const THEMES = [
     ['', '日曆紅', '#D4282C', '#1F6B52'],
@@ -6398,8 +6398,11 @@
     // 父母幫忙付的支出（by_parent）只做紀錄，不從零用錢扣
     const sum = (items, type, byParent) => items.filter((e) => e.type === type && !!e.by_parent === !!byParent).reduce((n, e) => n + e.amount, 0);
     const income = sum(rows, 'income'), spent = sum(rows, 'expense'), parentPaid = sum(rows, 'expense', true);
-    const left = income - spent;
-    const total = sum(all, 'income') - sum(all, 'expense');
+    // 上個月底剩下的錢（可能是負的＝超支）自動接到這個月
+    const before = all.filter((e) => e.date.slice(0, 7) < state.ledgerMonth);
+    const carry = sum(before, 'income') - sum(before, 'expense');
+    const budget = carry + income;
+    const left = budget - spent;
     const [y, m] = state.ledgerMonth.split('-').map(Number);
 
     const picker = !amChild() && list.length > 1 ? `
@@ -6487,11 +6490,11 @@
             <div class="wallet-name">${esc(kid.display_name)}這個月還剩</div>
             <div class="wallet-left ${left < 0 ? 'neg' : ''}">${left < 0 ? '−' : ''}${money(left)}</div>
           </div>
-          <div class="wallet-total">累計結餘<b class="${total < 0 ? 'neg' : ''}">${total < 0 ? '−' : ''}${money(total)}</b></div>
+          <div class="wallet-total">上月結轉<b class="${carry < 0 ? 'neg' : ''}">${carry < 0 ? '−' : carry > 0 ? '+' : ''}${money(carry)}</b></div>
         </div>
-        ${income > 0 ? `
-        <div class="wallet-bar ${spent > income ? 'over' : ''}" role="img" aria-label="零用錢已經花了 ${Math.round(spent / income * 100)}%"><i style="width:${Math.min(100, Math.round(spent / income * 100))}%"></i></div>
-        <div class="wallet-pct">${spent > income ? '已經超支 ' + money(spent - income) : '已花 ' + Math.round(spent / income * 100) + '%'}</div>` : ''}
+        ${budget > 0 ? `
+        <div class="wallet-bar ${spent > budget ? 'over' : ''}" role="img" aria-label="可用的錢已經花了 ${Math.round(spent / budget * 100)}%"><i style="width:${Math.min(100, Math.round(spent / budget * 100))}%"></i></div>
+        <div class="wallet-pct">${spent > budget ? '已經超支 ' + money(spent - budget) : '已花 ' + Math.round(spent / budget * 100) + '%（上月結轉＋這個月零用錢）'}</div>` : ''}
         <div class="wallet-stats">
           <div><span><i class="in"></i>零用錢</span><b>${money(income)}</b></div>
           <div><span><i class="out"></i>已花</span><b>${money(spent)}</b></div>
