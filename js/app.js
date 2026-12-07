@@ -11,7 +11,7 @@
   };
   // 版本：每次更新程式時，這裡和 version.txt 要改成同一個值。
   // App 回到前景時會比對 version.txt，不一樣就自動重新載入，不必手動關掉重開。
-  const VERSION = '2026-12-01 09:53';
+  const VERSION = '2026-12-07 23:18';
   // 面板顏色：[代號, 名稱, 主色, 副色]。顏色定義在 css/app.css 的「面板顏色」區塊。
   const THEMES = [
     ['', '日曆紅', '#D4282C', '#1F6B52'],
@@ -6773,6 +6773,7 @@
             <input type="checkbox" name="weekday" value="${i}" ${weekly && e.repeat_days.includes(i) ? 'checked' : ''}>
             <span>${w}</span>
           </label>`).join('')}
+        <p class="rep-preview" id="rep-preview" role="status">${weekly ? repPreview(e) : ''}</p>
       </fieldset>
 
       <label class="switch">
@@ -6829,6 +6830,24 @@
   }
 
   // 一句話 → 填好的新增行程表單
+  // 每週重複：即時列出會出現在哪幾天，存之前就看得出來對不對
+  function repPreview(ev) {
+    if (!ev.event_date || !ev.end_date || !(ev.repeat_days || []).length) return '請勾選每週的星期幾';
+    const all = occurrenceDates(ev, ev.event_date, ev.end_date);
+    if (!all.length) return '這段期間裡沒有符合的日子';
+    const md = (d) => { const x = parse(d); return (x.getMonth() + 1) + '/' + x.getDate() + '（' + WEEKDAYS[x.getDay()] + '）'; };
+    if (all.length === 1) return '只有 ' + md(all[0]) + ' 一次，請把「重複到」設晚一點';
+    return '共 ' + all.length + ' 次：' + all.slice(0, 3).map(md).join('、') + (all.length > 3 ? '…最後一次 ' + md(all[all.length - 1]) : '');
+  }
+  function updateRepPreview(form) {
+    const box = form.querySelector('#rep-preview');
+    if (!box || !form.elements.weekly.checked) return;
+    const f = form.elements;
+    const txt = repPreview({ event_date: f.event_date.value, end_date: f.end_date.value || f.event_date.value, repeat_days: checkedValues(form, 'weekday').map(Number), skip_dates: JSON.parse(form.dataset.skips || '[]') });
+    box.textContent = txt;
+    box.classList.toggle('warn', !/^共/.test(txt));
+  }
+
   async function aiFillEvent() {
     const form = document.getElementById('event-form');
     if (!form || !form.elements.ai_text) return;
@@ -7308,7 +7327,9 @@
         if (ev.repeat) {
           if (!ev.repeat_days.length) return '請選擇每週的星期幾';
           if (daysBetween(ev.event_date, ev.end_date) > 731) return '重複期間最長兩年';
-          if (!occurrenceDates(ev, ev.event_date, ev.end_date).length) return '這段期間裡沒有符合的日子，請檢查日期和星期';
+          const n = occurrenceDates(ev, ev.event_date, ev.end_date).length;
+          if (!n) return '這段期間裡沒有符合的日子，請檢查日期和星期';
+          if (n === 1 && !ev.id) return '每週重複只排到一次，請把「重複到」設晚一點';
         }
         if (!f.all_day.checked && !ev.start_time) return '請選擇開始時間，或打開「全天」';
         if (ev.start_time && ev.end_time && (ev.repeat || ev.end_date === ev.event_date) && ev.end_time < ev.start_time) return '結束時間不能早於開始時間';
@@ -8595,7 +8616,13 @@
       if (on && f.event_date.value && !checkedValues(form, 'weekday').length) {
         f.weekday[parse(f.event_date.value).getDay()].checked = true;
       }
+      // 「重複到」還跟開始日期同一天：先幫忙設成三個月後（可以再改），不然只會有一次
+      if (on && f.event_date.value && (!f.end_date.value || f.end_date.value <= f.event_date.value)) {
+        const x = parse(f.event_date.value); x.setMonth(x.getMonth() + 3);
+        f.end_date.value = ymd(x);
+      }
     }
+    if (['weekly', 'weekday', 'event_date', 'end_date'].includes(ev.target.name)) updateRepPreview(form);
   });
 
   document.addEventListener('change', (ev) => { if (ev.target.id === 'chat-file') onPickImage(ev.target); });
